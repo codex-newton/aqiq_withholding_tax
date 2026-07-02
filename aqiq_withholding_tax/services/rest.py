@@ -82,7 +82,7 @@ def purchase_common_validate(self,method):
         if d.item_tax_template:
             d.custom_total_tax_percentage = get_total_tax_per(d.item_tax_template)
             
-            if custom_withholding_exception == "No" and d.custom_total_tax_percentage:
+            if custom_withholding_exception == "No" and d.item_tax_template:
                 
                 data = get_item_vat_and_tax(
                     d.item_code, date_val, self.company, "Purchase"
