@@ -168,7 +168,8 @@ def calculate_payment_entry_withholding(references, precision=None):
     results = {}
 
     for row in references or []:
-        row = frappe._dict(row)
+        # rows arrive as Documents (save/submit) or plain dicts (form helper)
+        row = frappe._dict(row if isinstance(row, dict) else row.as_dict())
         doctype, name = row.get("reference_doctype"), row.get("reference_name")
         if doctype not in SUPPORTED_REFERENCE_DOCTYPES or not name:
             continue
@@ -180,7 +181,11 @@ def calculate_payment_entry_withholding(references, precision=None):
 
         allocated = flt(row.get("allocated_amount"), precision)
         has_withholding = (st.total_vat + st.total_tax) > 0
-        manual = cint(row.get("custom_manual_withholding"))
+        # A "manual" row with no amounts entered (e.g. blanked by a broken
+        # client-side calculation) falls back to the automatic figures.
+        manual = cint(row.get("custom_manual_withholding")) and not (
+            row.get("custom_vat_allocated") in (None, "") and row.get("custom_tax_allocated") in (None, "")
+        )
 
         if manual:
             vat = flt(row.get("custom_vat_allocated"), precision)
@@ -293,6 +298,8 @@ def payment_entry_validate(doc, method=None):
         row.custom_tax_allocated = res.custom_tax_allocated
         row.custom_allocated = res.custom_allocated
         row.custom_final_total = res.custom_final_total
+        if cint(row.get("custom_manual_withholding")) and not res.manual:
+            row.custom_manual_withholding = 0  # nothing entered: back to automatic
 
         withheld = res.custom_vat_allocated + res.custom_tax_allocated
         if withheld > tol and res.custom_final_total > res.available_outstanding + tol:

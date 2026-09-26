@@ -133,8 +133,11 @@ frappe.provide("aqiq_withholding_tax");
 
 					const values = {};
 					INFO_FIELDS.forEach((f) => (values[f] = d[f]));
-					if (!cint(row.custom_manual_withholding)) {
+					// d.manual is the server's view: a "manual" row with nothing
+					// valid entered is treated as automatic again
+					if (!d.manual) {
 						AMOUNT_FIELDS.forEach((f) => (values[f] = d[f]));
+						if (cint(row.custom_manual_withholding)) values.custom_manual_withholding = 0;
 					}
 					frm.__wht_applied[row.name] = {
 						custom_vat_allocated: flt(
@@ -148,7 +151,7 @@ frappe.provide("aqiq_withholding_tax");
 					};
 
 					for (const [field, value] of Object.entries(values)) {
-						if (flt(row[field], prec) !== flt(value, prec)) {
+						if (!is_number(row[field]) || flt(row[field], prec) !== flt(value, prec)) {
 							await frappe.model.set_value(CHILD, row.name, field, flt(value, prec));
 						}
 					}
@@ -222,9 +225,14 @@ frappe.provide("aqiq_withholding_tax");
 		},
 
 		// A withholding amount typed by the user switches the row to manual,
-		// so it is not overwritten on the next recalculation.
+		// so it is not overwritten on the next recalculation. Values that are
+		// not numbers (e.g. NaN from another script) never count as manual.
 		on_amount_edit(frm, cdt, cdn, field) {
 			const row = locals[cdt][cdn];
+			if (!is_number(row[field])) {
+				wht.schedule(frm);
+				return;
+			}
 			const applied = (frm.__wht_applied || {})[cdn];
 			const prec = frm.__wht_prec || 2;
 			if (applied && flt(applied[field], prec) === flt(row[field], prec)) return;
@@ -234,6 +242,8 @@ frappe.provide("aqiq_withholding_tax");
 			wht.schedule(frm);
 		},
 	});
+
+	const is_number = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
 
 	// Party list limited to the Payment Entry's company (unchanged behaviour)
 	const set_party_query = function (frm) {
