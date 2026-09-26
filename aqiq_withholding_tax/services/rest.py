@@ -1,6 +1,12 @@
 import frappe
 from frappe.utils import getdate, flt, cint, date_diff, nowdate, now
-        
+
+from aqiq_withholding_tax.services.withholding import (
+    get_precision,
+    get_reference_withholding,
+)
+
+
 @frappe.whitelist()
 def get_total_tax_per(template):
     doc = frappe.get_doc("Item Tax Template", template)
@@ -12,21 +18,21 @@ def get_total_tax_per(template):
 @frappe.whitelist()
 def get_item_wh(name, date=None, company=None, is_for=None):
     date = getdate(date)
+    # Parameterised query (values are no longer formatted into the SQL string)
     child = frappe.db.sql(
-        """select p.name, a.account, c.start_date, c.end_date, c.percentage, p.type from `tabItem Withholding Detail` c 
-		inner join `tabItem Withholding` p on p.name = c.parent 
+        """select p.name, a.account, c.start_date, c.end_date, c.percentage, p.type from `tabItem Withholding Detail` c
+		inner join `tabItem Withholding` p on p.name = c.parent
 		inner join `tabItem Withholding Account` a on p.name = a.parent
-		where p.name = '{}' and '{}' between c.start_date and c.end_date and a.company = '{}' 
-		and a.is_for = '{}'
-		order by 
-		c.idx limit 1""".format(
-            name, date, company, is_for
-        ),
+		where p.name = %(name)s and %(date)s between c.start_date and c.end_date and a.company = %(company)s
+		and a.is_for = %(is_for)s
+		order by
+		c.idx limit 1""",
+        {"name": name, "date": date, "company": company, "is_for": is_for},
         as_dict=1,
     )
     for d in child:
         return d
-    
+
 @frappe.whitelist()
 def get_item_vat_and_tax(item_code, date=None, company=None, is_for="Sales"):
     custom_withholding_tax = custom_withholding_vat = None
@@ -39,6 +45,10 @@ def get_item_vat_and_tax(item_code, date=None, company=None, is_for="Sales"):
 
 def purchase_common_validate(self,method):
     self.custom_total_withholding_tax_amount = self.custom_total_withholding_vat_amount = include = 0
+    # Round every item amount to currency precision and build the totals from
+    # the rounded item amounts, so item amounts always add up to the totals
+    # exactly (the Journal Entry is posted per item).
+    precision = cint(self.precision("grand_total")) or get_precision()
     custom_withholding_exception = frappe.db.get_value(
         "Supplier", self.supplier, "custom_withholding_exception"
     )
@@ -70,72 +80,85 @@ def purchase_common_validate(self,method):
                     self.project, self.company
                 )
             )
-   
+
     for d in self.items:
-        
+
         # if not d.get("cost_center"): d.cost_center = self.get("cost_center")
         if self.get("project"):
             d.project = self.get("project")
         if self.get("cost_center"):
             d.cost_center = self.get("cost_center")
         d.custom_total_tax_percentage = 0
+        # Clear amounts first so stale values never survive when withholding no
+        # longer applies (tax template removed, supplier marked as exception...)
+        d.custom_withholding_tax_amount = 0
+        d.custom_withholding_vat_amount = 0
         if d.item_tax_template:
             d.custom_total_tax_percentage = get_total_tax_per(d.item_tax_template)
-            
+
             if custom_withholding_exception == "No" and d.item_tax_template:
-                
+
                 data = get_item_vat_and_tax(
                     d.item_code, date_val, self.company, "Purchase"
                 )
-                
+
                 if data:
                     if data.get("tax"):
-                        
+
                         d.custom_withholding_tax = data.get("tax").get("name")
                         d.custom_withholding_tax_account = data.get("tax").get("account")
                         d.custom_withholding_tax_percentage = flt(
                             data.get("tax").get("percentage")
                         )
-                        d.custom_withholding_tax_amount = flt(d.net_amount) * (
-                            flt(data.get("tax").get("percentage")) / 100
+                        d.custom_withholding_tax_amount = flt(
+                            flt(d.net_amount) * (flt(data.get("tax").get("percentage")) / 100),
+                            precision,
                         )
                         self.custom_total_withholding_tax_amount += flt(
                             d.custom_withholding_tax_amount
                         )
 
                     if data.get("vat"):
-                        
+
                         d.custom_withholding_vat = data.get("vat").get("name")
                         d.custom_withholding_vat_account = data.get("vat").get("account")
                         d.custom_withholding_vat_percentage = flt(
                             data.get("vat").get("percentage")
                         )
-                        d.custom_withholding_vat_amount = flt(d.net_amount) * (
-                            flt(data.get("vat").get("percentage")) / 100
+                        d.custom_withholding_vat_amount = flt(
+                            flt(d.net_amount) * (flt(data.get("vat").get("percentage")) / 100),
+                            precision,
                         )
                         self.custom_total_withholding_vat_amount += flt(
                             d.custom_withholding_vat_amount
                         )
+
+    self.custom_total_withholding_tax_amount = flt(self.custom_total_withholding_tax_amount, precision)
+    self.custom_total_withholding_vat_amount = flt(self.custom_total_withholding_vat_amount, precision)
+
+
 @frappe.whitelist()
 def get_withholding_tax(sales_invoice, voucher_type="Sales Invoice"):
+    """
+    Withholding figures for one invoice / order (used when a Payment Entry is
+    made from the invoice). Same keys as before, now computed by the shared
+    precision-safe logic, so partial payments and rounding are handled.
+    """
+    precision = get_precision()
+    w = get_reference_withholding(voucher_type, sales_invoice, precision)
+
     d = frappe._dict()
-    doc = frappe.get_doc(voucher_type, sales_invoice)
-    d.total = doc.rounded_total or doc.grand_total
-    d.actual_total = d.total - (
-        doc.custom_total_withholding_vat_amount + doc.custom_total_withholding_tax_amount
-    )
-    out = 0
-    if voucher_type == "Sales Order":
-        out = d.total - doc.get("advance_paid")
-    else:
-        out = doc.get("outstanding_amount")
-    d.paid = d.total - out
-    d.outstanding_amount = d.actual_total - d.paid
-    d.out_per = d.outstanding_amount / d.actual_total
-    d.custom_vat_withholding = doc.custom_total_withholding_vat_amount
-    d.custom_tax_withholding = doc.custom_total_withholding_tax_amount
-    d.custom_vat_allocated = doc.custom_total_withholding_vat_amount * d.out_per
-    d.custom_tax_allocated = doc.custom_total_withholding_tax_amount * d.out_per
-    d.paid_amount = d.outstanding_amount
-    d.custom_final_total = d.paid_amount + d.custom_vat_allocated + d.custom_tax_allocated
+    d.total = w.grand_total
+    d.actual_total = flt(w.grand_total - w.total_vat - w.total_tax, precision)
+    d.paid = flt(w.grand_total - w.outstanding, precision)
+    # cash still to pay / receive after withholding
+    d.outstanding_amount = w.cash_outstanding
+    d.out_per = (w.cash_outstanding / d.actual_total) if d.actual_total else 0
+    d.custom_vat_withholding = w.total_vat
+    d.custom_tax_withholding = w.total_tax
+    # withholding still to be posted on this document
+    d.custom_vat_allocated = w.remaining_vat
+    d.custom_tax_allocated = w.remaining_tax
+    d.paid_amount = w.cash_outstanding
+    d.custom_final_total = flt(d.paid_amount + d.custom_vat_allocated + d.custom_tax_allocated, precision)
     return d

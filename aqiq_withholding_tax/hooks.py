@@ -29,6 +29,7 @@ app_license = "mit"
 
 # include js in doctype views
 # doctype_js = {"doctype" : "public/js/doctype.js"}
+doctype_js = {"Payment Entry": "public/js/payment_entry.js"}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -127,12 +128,16 @@ doc_events = {
         "validate": "aqiq_withholding_tax.services.rest.purchase_common_validate",
     },
     "Payment Entry": {
+        "validate": "aqiq_withholding_tax.services.withholding.payment_entry_validate",
         "on_submit": "aqiq_withholding_tax.services.payment_entry_rest.payment_entry_on_submit",
         "on_cancel": "aqiq_withholding_tax.services.payment_entry_rest.payment_entry_on_cancel",
     },
 	"Purchase Order": {
         "validate": "aqiq_withholding_tax.services.rest.purchase_common_validate",
-    }
+    },
+    "Journal Entry": {
+        "on_cancel": "aqiq_withholding_tax.services.payment_entry_rest.journal_entry_on_cancel",
+    },
 }
 
 # Scheduled Tasks
