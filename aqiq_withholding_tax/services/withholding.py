@@ -32,11 +32,12 @@ SUPPORTED_REFERENCE_DOCTYPES = ("Purchase Invoice", "Sales Invoice", "Sales Orde
 
 def get_precision():
     """Currency precision used for all withholding amounts."""
+    # the precision of the withholding fields themselves (2 decimals)
     try:
-        df = frappe.get_meta("Payment Entry Reference").get_field("allocated_amount")
-        return cint(get_field_precision(df)) or 2
+        df = frappe.get_meta("Payment Entry Reference").get_field("custom_vat_allocated")
+        return cint(df.precision) if df and df.precision not in (None, "") else 2
     except Exception:
-        return cint(frappe.db.get_default("currency_precision")) or 2
+        return 2
 
 
 def get_tolerance(precision=None):
