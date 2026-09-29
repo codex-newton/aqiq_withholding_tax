@@ -86,14 +86,14 @@ def get_reference_withholding(reference_doctype, reference_name, precision=None)
     total_vat = flt(doc.get("custom_total_withholding_vat_amount"), precision)
     total_tax = flt(doc.get("custom_total_withholding_tax_amount"), precision)
 
-    if reference_doctype == "Purchase Invoice":
+    if reference_doctype in ("Purchase Invoice", "Sales Invoice"):
         # Exact: what has actually been posted by withholding Journal Entries
         posted_vat = sum(flt(i.get("custom_withholding_vat_amount_allocated")) for i in doc.get("items") or [])
         posted_tax = sum(flt(i.get("custom_withholding_tax_amount_allocated")) for i in doc.get("items") or [])
         remaining_vat = flt(total_vat - posted_vat, precision)
         remaining_tax = flt(total_tax - posted_tax, precision)
     else:
-        # No per-item tracking on sales documents: proportional to what is still open
+        # No per-item tracking on Sales Orders: proportional to what is still open
         ratio = (outstanding / grand_total) if grand_total else 0
         remaining_vat = flt(total_vat * ratio, precision)
         remaining_tax = flt(total_tax * ratio, precision)

@@ -39,15 +39,11 @@ def payment_entry_on_submit(self, method):
     cost_center_dict = frappe._dict()
     for d in self.references:
         if self.party_type == "Customer":
-            if d.custom_vat_allocated and d.reference_doctype == "Sales Invoice":
-                # doc = frappe.new_doc("Withholding Records")
-                # doc.customer = self.party
-                # doc.sales_invoice = d.reference_name
-                # doc.custom_withholding_amount = d.custom_vat_allocated
-                # doc.payment_entry = self.name
-                # doc.posting_date = self.posting_date
-                # doc.save(ignore_permissions=True)
-                pass
+            if d.reference_doctype == "Sales Invoice":
+                if d.custom_vat_allocated:
+                    create_jv(self, d, "VAT")
+                if d.custom_tax_allocated:
+                    create_jv(self, d, "Tax")
         elif self.party_type == "Supplier":
             if d.reference_doctype == "Purchase Invoice":
                 if d.custom_vat_allocated:
@@ -90,8 +86,10 @@ def create_jv(self, i, jv_type="VAT"):
     precision = get_precision()
     tol = get_tolerance(precision)
     si = frappe.get_doc(i.reference_doctype, i.reference_name)
+    is_sales = i.reference_doctype == "Sales Invoice"
+    item_doctype = "Sales Invoice Item" if is_sales else "Purchase Invoice Item"
     doc = frappe.new_doc("Journal Entry")
-    tims=frappe.get_doc("Purchase Invoice",i.reference_name)
+    tims = si
     doc.title = "Withholding " + jv_type
     # Withholding is recognised on the payment date, not the day of submission
     doc.posting_date = self.posting_date or frappe.utils.getdate()
@@ -155,31 +153,32 @@ def create_jv(self, i, jv_type="VAT"):
         amount_left = 0
 
     for item_name, value in item_allocations.items():
-        frappe.db.set_value("Purchase Invoice Item", item_name, to_update_field, value)
+        frappe.db.set_value(item_doctype, item_name, to_update_field, value)
 
     for key, val in accounts_dict.items():
         if flt(val, precision) <= tol:
             continue
-        doc.append(
-            "accounts",
-            {
-                "account": si.credit_to,
-                "party_type": "Supplier",
-                "party": si.supplier,
-                "debit_in_account_currency": val,
-                "reference_type": i.reference_doctype,
-                "reference_name": i.reference_name,
-                "custom_tims_cu_no":tims.get("custom_tims_cu_no"),
-                "project": self.project,
-                "cost_center": self.cost_center,
-            },
-        )
+        # Purchase: Dr supplier / Cr withholding account (we withheld, it is payable).
+        # Sales:    Dr withholding account / Cr customer (customer withheld, it is claimable).
+        party_row = {
+            "account": si.debit_to if is_sales else si.credit_to,
+            "party_type": "Customer" if is_sales else "Supplier",
+            "party": si.customer if is_sales else si.supplier,
+            "credit_in_account_currency" if is_sales else "debit_in_account_currency": val,
+            "reference_type": i.reference_doctype,
+            "reference_name": i.reference_name,
+            "project": self.project,
+            "cost_center": self.cost_center,
+        }
+        if not is_sales:
+            party_row["custom_tims_cu_no"] = tims.get("custom_tims_cu_no")
+        doc.append("accounts", party_row)
 
         doc.append(
             "accounts",
             {
                 "account": key,
-                "credit_in_account_currency": val,
+                "debit_in_account_currency" if is_sales else "credit_in_account_currency": val,
                 "project": self.project,
                 "cost_center": self.cost_center,
             },
@@ -612,19 +611,22 @@ def reverse_withholding_allocation(jv, jv_type="VAT"):
     amount_field, allocated_field, account_field = _withholding_fields(jv_type)
 
     invoices = {
-        row.reference_name
+        (row.reference_type, row.reference_name)
         for row in jv.accounts
-        if row.reference_type == "Purchase Invoice" and row.reference_name
+        if row.reference_type in ("Purchase Invoice", "Sales Invoice") and row.reference_name
     }
+    # withholding account rows carry no reference: credit on purchases, debit on sales
     credits = {}
     for row in jv.accounts:
-        if not row.reference_type and flt(row.credit_in_account_currency) > 0:
-            credits[row.account] = flt(credits.get(row.account, 0) + flt(row.credit_in_account_currency), precision)
+        amount = flt(row.credit_in_account_currency) + flt(row.debit_in_account_currency)
+        if not row.reference_type and amount > 0:
+            credits[row.account] = flt(credits.get(row.account, 0) + amount, precision)
 
-    for invoice in invoices:
+    for invoice_doctype, invoice in invoices:
+        item_doctype = invoice_doctype + " Item"
         items = frappe.get_all(
-            "Purchase Invoice Item",
-            filters={"parent": invoice, "parenttype": "Purchase Invoice"},
+            item_doctype,
+            filters={"parent": invoice, "parenttype": invoice_doctype},
             fields=["name", "idx", account_field, allocated_field],
             order_by="idx desc",
         )
@@ -652,4 +654,4 @@ def reverse_withholding_allocation(jv, jv_type="VAT"):
 
         for d in items:
             if abs(allocated[d.name] - flt(d.get(allocated_field), precision)) > tol:
-                frappe.db.set_value("Purchase Invoice Item", d.name, allocated_field, allocated[d.name])
+                frappe.db.set_value(item_doctype, d.name, allocated_field, allocated[d.name])

@@ -137,6 +137,50 @@ def purchase_common_validate(self,method):
     self.custom_total_withholding_vat_amount = flt(self.custom_total_withholding_vat_amount, precision)
 
 
+def sales_invoice_validate(self, method):
+    """
+    Withholding VAT / tax a customer will deduct when paying this invoice.
+
+    Only for customers ticked as *Withholding Agent*. Rates and accounts come
+    from the item's Item Withholding records with *Is For = Sales* (same
+    accounts as purchases, set up per company). Item amounts are rounded to
+    currency precision and the totals are the sum of the rounded items.
+    """
+    precision = cint(self.precision("grand_total")) or get_precision()
+    is_agent = cint(frappe.db.get_value("Customer", self.customer, "custom_withholding_agent"))
+    date_val = self.get("posting_date")
+
+    total_tax = total_vat = 0.0
+    for d in self.items:
+        # clear first so stale values never survive (template removed, customer no longer an agent...)
+        for prefix in ("custom_withholding_tax", "custom_withholding_vat"):
+            d.set(prefix, None)
+            d.set(prefix + "_account", None)
+            d.set(prefix + "_percentage", 0)
+            d.set(prefix + "_amount", 0)
+
+        if not (is_agent and d.item_tax_template) or cint(self.get("is_return")):
+            continue
+
+        data = get_item_vat_and_tax(d.item_code, date_val, self.company, "Sales") or {}
+        for key, prefix in (("tax", "custom_withholding_tax"), ("vat", "custom_withholding_vat")):
+            row = data.get(key)
+            if not row:
+                continue
+            amount = flt(flt(d.net_amount) * flt(row.get("percentage")) / 100, precision)
+            d.set(prefix, row.get("name"))
+            d.set(prefix + "_account", row.get("account"))
+            d.set(prefix + "_percentage", flt(row.get("percentage")))
+            d.set(prefix + "_amount", amount)
+            if key == "tax":
+                total_tax += amount
+            else:
+                total_vat += amount
+
+    self.custom_total_withholding_tax_amount = flt(total_tax, precision)
+    self.custom_total_withholding_vat_amount = flt(total_vat, precision)
+
+
 @frappe.whitelist()
 def get_withholding_tax(sales_invoice, voucher_type="Sales Invoice"):
     """

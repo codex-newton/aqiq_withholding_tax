@@ -11,6 +11,12 @@ Withholding VAT and withholding tax for ERPNext purchases and payments.
    so they always match to the cent. Suppliers with *Withholding Exception = Yes*
    are skipped.
 
+   **Sales Invoice** – same calculation for customers ticked as *Withholding
+   Agent* (Customer > Tax tab), using the Item Withholding accounts set up with
+   *Is For = Sales*. Returns (credit notes) carry no withholding. When the
+   customer's payment is submitted the Journal Entry debits the withholding
+   account and credits the customer against the invoice.
+
 2. **Payment Entry** – each reference row shows:
    * *Tax / VAT Withholding* – total withholding on the invoice
    * *Actual Outstanding* – cash still payable after the withholding still open

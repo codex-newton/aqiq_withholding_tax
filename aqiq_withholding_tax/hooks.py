@@ -127,6 +127,9 @@ doc_events = {
     "Purchase Invoice": {
         "validate": "aqiq_withholding_tax.services.rest.purchase_common_validate",
     },
+    "Sales Invoice": {
+        "validate": "aqiq_withholding_tax.services.rest.sales_invoice_validate",
+    },
     "Payment Entry": {
         "validate": "aqiq_withholding_tax.services.withholding.payment_entry_validate",
         "on_submit": "aqiq_withholding_tax.services.payment_entry_rest.payment_entry_on_submit",
