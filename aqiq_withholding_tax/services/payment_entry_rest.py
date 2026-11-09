@@ -1,42 +1,16 @@
-from __future__ import unicode_literals
-from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry,get_orders_to_be_billed, split_invoices_based_on_payment_terms
-from erpnext.accounts.utils import get_held_invoices
-
-
 import json
 
 import frappe
-from frappe import ValidationError, _, scrub, throw
-from frappe.utils import cint, comma_or, flt, getdate, nowdate
-from six import iteritems, string_types
-
-import erpnext
-from erpnext.accounts.doctype.bank_account.bank_account import (
-	get_bank_account_details,
-	get_party_bank_account,
-)
-from erpnext.accounts.doctype.invoice_discounting.invoice_discounting import (
-	get_party_account_based_on_invoice_discounting,
-)
-from erpnext.accounts.doctype.journal_entry.journal_entry import get_default_bank_cash_account
-from erpnext.accounts.doctype.tax_withholding_category.tax_withholding_category import (
-	get_party_tax_withholding_details,
-)
-from erpnext.accounts.general_ledger import make_gl_entries
-from erpnext.accounts.party import get_party_account
-from erpnext.accounts.utils import get_account_currency, get_balance_on, get_outstanding_invoices
-from erpnext.controllers.accounts_controller import (
-	AccountsController,
-	get_supplier_block_status,
-	validate_taxes_and_charges,
-)
-
-from erpnext.setup.utils import get_exchange_rate
+from frappe import _, scrub
+from frappe.utils import flt, getdate, nowdate
 
 from aqiq_withholding_tax.services.withholding import get_precision, get_tolerance
 
+# ERPNext internals used only by the legacy outstanding-invoice helpers below
+# are imported inside those functions, so a moved/renamed ERPNext function
+# can never stop Payment Entry submit / cancel from loading.
+
 def payment_entry_on_submit(self, method):
-    cost_center_dict = frappe._dict()
     for d in self.references:
         if self.party_type == "Customer":
             if d.reference_doctype == "Sales Invoice":
@@ -50,23 +24,8 @@ def payment_entry_on_submit(self, method):
                     create_jv(self, d, "VAT")
                 if d.custom_tax_allocated:
                     create_jv(self, d, "Tax")
-        ref_doc = frappe.get_doc(d.reference_doctype, d.reference_name)
-        if d.reference_doctype not in ["Journal Entry", "Employee Advance"]:
-            for i in ref_doc.get("items", []):
-                cost_center = i.get("cost_center")
-                if not cost_center:
-                    cost_center = ref_doc.get("cost_center")
-                if cost_center != self.cost_center:
-                    total = ref_doc.get("rounded_total") or ref_doc.get("grand_total")
-                    per_paying = flt(d.allocated_amount) / flt(total)
-                    if cost_center_dict.get(cost_center):
-                        cost_center_dict[cost_center] += (
-                            flt(i.get("net_amount")) * per_paying
-                        )
-                    else:
-                        cost_center_dict[cost_center] = (
-                            flt(i.get("net_amount")) * per_paying
-                        )
+
+
 def _withholding_fields(jv_type):
     """(amount field, allocated field, account field) on Purchase Invoice Item."""
     if jv_type == "Tax":
@@ -192,8 +151,15 @@ def create_jv(self, i, jv_type="VAT"):
 
 @frappe.whitelist()
 def get_outstanding_reference_documents(args):
+    from erpnext.accounts.doctype.payment_entry.payment_entry import (
+        get_orders_to_be_billed,
+        split_invoices_based_on_payment_terms,
+    )
+    from erpnext.accounts.utils import get_account_currency
+    from erpnext.controllers.accounts_controller import get_supplier_block_status
+    from erpnext.setup.utils import get_exchange_rate
 
-    if isinstance(args, string_types):
+    if isinstance(args, str):
         args = json.loads(args)
 
     if args.get('party_type') == 'Member':
@@ -216,7 +182,7 @@ def get_outstanding_reference_documents(args):
     negative_outstanding_invoices = []
     if args.get("party_type") not in ["Student", "Employee"] and not args.get("voucher_no"):
         negative_outstanding_invoices = get_negative_outstanding_invoices(args.get("party_type"), args.get("party"),
-            args.get("party_account"), args.get("company"), party_account_currency, company_currency)
+            args.get("party_account"), party_account_currency, company_currency)
 
     # Get positive outstanding sales /purchase invoices/ Fees
     condition = ""
@@ -226,7 +192,7 @@ def get_outstanding_reference_documents(args):
 
     # Add cost center condition
     if args.get("cost_center"):
-        condition += " and cost_center='%s'" % args.get("cost_center")
+        condition += " and cost_center={0}".format(frappe.db.escape(args.get("cost_center")))
 
     date_fields_dict = {
         'posting_date': ['from_posting_date', 'to_posting_date'],
@@ -275,6 +241,9 @@ def get_outstanding_reference_documents(args):
 
 
 def get_outstanding_invoices(party_type, party, account, condition=None, filters=None):
+    import erpnext
+    from erpnext.accounts.utils import get_held_invoices
+
     outstanding_invoices = []
     precision = frappe.get_precision("Sales Invoice", "outstanding_amount") or 2
 

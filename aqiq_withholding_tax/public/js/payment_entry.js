@@ -69,7 +69,8 @@ frappe.provide("aqiq_withholding_tax");
 
 			frm.__wht_busy = true;
 			try {
-				const has_new = rows.some((r) => wht.is_new_row(frm, r));
+				const new_rows = new Set(rows.filter((r) => wht.is_new_row(frm, r)).map((r) => r.name));
+				const has_new = new_rows.size > 0;
 				const reallocate = opts.reallocate || has_new;
 				const total_before = flt(frm.doc.total_allocated_amount);
 
@@ -101,7 +102,7 @@ frappe.provide("aqiq_withholding_tax");
 				rows.forEach((row) => (frm.__wht_seen[row.name] = row.reference_name));
 
 				// 1. Cash allocated must leave room for the withholding
-				const changes = wht.plan_allocations(frm, by_name, prec, reallocate);
+				const changes = wht.plan_allocations(frm, by_name, prec, reallocate, new_rows);
 				if (changes.length) {
 					for (const c of changes) {
 						await frappe.model.set_value(CHILD, c.name, "allocated_amount", c.value);
@@ -165,7 +166,10 @@ frappe.provide("aqiq_withholding_tax");
 		// Cap each withholding row at the cash still payable on its invoice.
 		// When re-allocating (paid amount changed / new invoices) the excess is
 		// moved to the next rows that still have room, instead of being lost.
-		plan_allocations(frm, by_name, prec, reallocate) {
+		// Invoices picked manually (new rows) are filled from the amount still
+		// unallocated, up to the cash due on them; if less is left, they take
+		// what remains and the withholding is pro-rated on the next sync.
+		plan_allocations(frm, by_name, prec, reallocate, new_rows) {
 			const tol = 0.5 / Math.pow(10, prec);
 			const refs = frm.doc.references || [];
 			const alloc = {};
@@ -198,6 +202,30 @@ frappe.provide("aqiq_withholding_tax");
 						const add = Math.min(room, excess);
 						alloc[row.name] = flt(alloc[row.name] + add, prec);
 						excess = flt(excess - add, prec);
+					}
+				});
+			}
+
+			if (new_rows && new_rows.size) {
+				const party_amount = flt(
+					frm.doc.payment_type === "Receive" ? frm.doc.paid_amount : frm.doc.received_amount,
+					prec
+				);
+				let pool = flt(
+					party_amount - refs.reduce((s, row) => s + flt(alloc[row.name], prec), 0),
+					prec
+				);
+				refs.forEach((row) => {
+					if (pool <= tol || !new_rows.has(row.name) || cint(row.custom_manual_withholding)) return;
+					const d = by_name[row.name];
+					if (!d) return;
+					const cap = cap_of(row);
+					const limit = cap !== null ? cap : flt(d.available_outstanding, prec);
+					const room = flt(limit - alloc[row.name], prec);
+					if (room > tol) {
+						const add = Math.min(room, pool);
+						alloc[row.name] = flt(alloc[row.name] + add, prec);
+						pool = flt(pool - add, prec);
 					}
 				});
 			}
