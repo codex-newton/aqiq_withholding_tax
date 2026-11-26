@@ -242,29 +242,3 @@ doc_events = {
 # default_log_clearing_doctypes = {
 # 	"Logging DocType Name": 30  # days to retain logs
 # }
-
-fixtures = [
-    "Client Script",
-    "Custom Field",
-    {
-        "dt": "DocType",
-        "filters": [
-            ["name", "in", ["Item Withholding"]],
-            ["custom", "=", 1]
-        ]
-    },
-    {
-        "dt": "DocType",
-        "filters": [
-            ["name", "in", ["Item Withholding Account"]],
-            ["custom", "=", 1]
-        ]
-    },
-    {
-        "dt": "DocType",
-        "filters": [
-            ["name", "in", ["Item Withholding Detail"]],
-            ["custom", "=", 1]
-        ]
-    }
-]
