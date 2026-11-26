@@ -29,7 +29,10 @@ app_license = "mit"
 
 # include js in doctype views
 # doctype_js = {"doctype" : "public/js/doctype.js"}
-doctype_js = {"Payment Entry": "public/js/payment_entry.js"}
+doctype_js = {
+    "Payment Entry": "public/js/payment_entry.js",
+    "Company": "public/js/company.js",
+}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -137,6 +140,9 @@ doc_events = {
     },
     "Journal Entry": {
         "on_cancel": "aqiq_withholding_tax.services.payment_entry_rest.journal_entry_on_cancel",
+    },
+    "Item": {
+        "before_insert": "aqiq_withholding_tax.services.item_tax_default.set_item_tax_defaults",
     },
 }
 
